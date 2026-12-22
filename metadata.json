@@ -1,0 +1,6 @@
+{
+  "name": "PocketPal",
+  "description": "A cozy retro-modern 2D virtual pet handheld game with offline care simulation, sprite-sheet state-machine animations, evolution, arcade mini-games, and multi-slot pet adoption.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
