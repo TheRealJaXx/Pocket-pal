@@ -21,9 +21,10 @@ export const BALANCE = {
   EGG_HATCH_ANIM_SECONDS: 5,
   EGG_TOTAL_SECONDS: 15,
 
-  // Evolution thresholds (hours since hatch)
-  TEEN_AGE_HOURS: 6,
-  ADULT_AGE_HOURS: 24,
+  // Aging & Evolution thresholds (real-world hours since hatch; 1 day = 1 game year)
+  HOURS_PER_YEAR: 24,
+  TEEN_AGE_HOURS: 6 * 24,       // 6 real-world days (Baby -> Teen)
+  ADULT_AGE_HOURS: (6 + 8) * 24, // +8 more real-world days = 14 total (Teen -> Adult)
 
   // Hunger decay per hour
   HUNGER_DECAY_PER_HOUR: {

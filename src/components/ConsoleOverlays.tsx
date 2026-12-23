@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { BALANCE, FOOD_CATALOG, PET_BEDS, ROOM_DECOR, ROOM_THEMES, getEffectiveFoodRestore } from '../core/BalanceConfig';
 import { computeMoodTier } from '../core/BehaviorEngine';
-import { getHygieneCap, isSitterActive } from '../core/PetSimulation';
+import { formatPetAgeYears, getHygieneCap, isSitterActive } from '../core/PetSimulation';
 import { MUSIC_TRACKS } from '../core/SoundFX';
 import { SpeciesRegistry } from '../core/SpeciesRegistry';
 import type {
@@ -11,8 +11,8 @@ import type {
   GameState,
   MusicTrackId,
   PetData,
-  TrickId,
 } from '../core/types';
+import { loadEducationSheet, type EducationSheet } from '../core/ExtraSheetsProcessor';
 import { drawDogSheet } from './DogSheetRenderer';
 import { ColaArt, HamburgerArt, renderBedArt, renderDecorArt, renderFoodItemArt } from './FoodArt';
 
@@ -186,6 +186,7 @@ export const LcdBoneCatch: React.FC<{
         groundY: H * 0.86,
         timeSec: t,
         scaleMultiplier: 0.72,
+        overrideAnim: dir !== 0 ? 'run' : null,
       });
 
       // Clean HUD strip inside LCD
@@ -330,11 +331,6 @@ export const LcdFetchJump: React.FC<{
       const holdTopJump = height > 16;
       const isTakeoff = height > 3 && rising && !holdTopJump;
       const inJumpPose = holdTopJump || isTakeoff;
-      const forceFrame = holdTopJump
-        ? { row: 1, col: 3 } // Hold top/apex frame of jump until almost reaching the ground
-        : isTakeoff
-          ? { row: 1, col: 1 } // Brief launch frame
-          : null;
 
       const snap: BehaviorSnapshot = {
         state: inJumpPose ? 'HAPPY_JUMP' : 'WALK',
@@ -359,7 +355,8 @@ export const LcdFetchJump: React.FC<{
         groundY,
         timeSec: t,
         scaleMultiplier: 0.72,
-        forceFrame,
+        overrideAnim: inJumpPose ? 'jump' : 'run',
+        overrideFrameIdx: holdTopJump ? 5 : isTakeoff ? 3 : null,
       });
 
       ctx.fillStyle = 'rgba(44, 37, 32, 0.8)';
@@ -702,38 +699,74 @@ export const LcdPlayPicker: React.FC<{
 };
 
 /* -------------------------------------------------------------------------- */
-/* INLINE LCD OVERLAY: LEARN (TRICK SCHOOL)                                   */
+/* INLINE LCD OVERLAY: EDUCATION (Placeholder)                                */
 /* -------------------------------------------------------------------------- */
-export const TRICKS: Array<{ id: TrickId; name: string; desc: string }> = [
-  { id: 'sit', name: 'Sit Pretty', desc: 'Calm posture that builds patience.' },
-  { id: 'wave', name: 'Paw Wave', desc: 'Friendly greeting with raised front paw.' },
-  { id: 'spin', name: 'Twirl Spin', desc: 'Playful full spin for extra cheers.' },
-  { id: 'bow', name: 'Play Bow', desc: 'Classic joyful stretch and dip.' },
-];
+export const LcdEducationPanel: React.FC = () => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-export const LcdLearnOverlay: React.FC<{
-  pet: PetData;
-  selectedIdx: number;
-  onTrain: (trick: TrickId) => void;
-}> = ({ pet, selectedIdx, onTrain }) => {
-  const trick = TRICKS[selectedIdx % TRICKS.length];
-  const learned = (pet.learnedTricks ?? []).includes(trick.id);
+  useEffect(() => {
+    let active = true;
+    let raf = 0;
+    let sheet: EducationSheet | null = null;
+
+    loadEducationSheet()
+      .then((res) => {
+        if (!active) return;
+        sheet = res;
+      })
+      .catch(() => {
+        // Fallback: keep clean placeholder text if sheet fails to load
+      });
+
+    const canvas = canvasRef.current;
+    if (!canvas) return () => { active = false; };
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return () => { active = false; };
+
+    const size = 160;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = size * dpr;
+    canvas.height = size * dpr;
+
+    const loop = (now: number) => {
+      if (!active) return;
+      raf = requestAnimationFrame(loop);
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, size, size);
+
+      if (sheet && sheet.frames.length > 0) {
+        const idx = Math.floor((now / 1000) * 5) % sheet.frames.length;
+        const frame = sheet.frames[idx];
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(frame, 0, 0, size, size);
+      }
+
+      ctx.restore();
+    };
+
+    raf = requestAnimationFrame(loop);
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+    };
+  }, []);
 
   return (
-    <div className="absolute inset-x-3 bottom-3 bg-[#faf6ee]/94 border border-[#d6c9b4] rounded-2xl p-3 text-[#2c2520] shadow-md">
-      <div className="flex items-center justify-between gap-2 mb-1">
-        <span className="font-display font-semibold text-sm">{trick.name}</span>
-        <span className="text-[11px] font-mono tabular-nums text-[#5b8259]">
-          {learned ? 'Mastered' : 'New'} · IQ {pet.intelligence ?? 10}
-        </span>
+    <div className="absolute inset-0 bg-[#f6f1e4]/98 flex flex-col justify-between p-4 text-[#2c2520]">
+      <div className="flex items-center justify-between text-xs text-[#6c6157]">
+        <span className="font-display font-bold text-sm text-[#2c2520]">Education</span>
       </div>
-      <p className="text-[11px] text-[#6c6157] mb-2">{trick.desc}</p>
-      <button
-        onClick={() => onTrain(trick.id)}
-        className="w-full py-1.5 rounded-xl bg-[#4f8699] text-white text-xs font-semibold cursor-pointer"
-      >
-        OK to {learned ? 'perform (+5c)' : 'learn (+15c)'}
-      </button>
+      <div className="flex flex-col items-center justify-center my-auto space-y-1">
+        <canvas
+          ref={canvasRef}
+          className="w-36 h-36 block"
+          aria-label="Education teacher mascot"
+        />
+        <p className="font-display text-2xl font-bold text-[#2c2520]">Coming soon</p>
+      </div>
+      <div className="h-3" />
     </div>
   );
 };
@@ -770,18 +803,12 @@ export const LcdMusicOverlay: React.FC<{
 };
 
 /* -------------------------------------------------------------------------- */
-/* INLINE LCD OVERLAY: HEALTH & SITTER                                        */
+/* INLINE LCD OVERLAY: HEALTH                                                 */
 /* -------------------------------------------------------------------------- */
 export const LcdHealthPanel: React.FC<{
-  gameState: GameState;
   pet: PetData;
-  selectedIdx: number;
   onGiveMedicine: () => void;
-  onHireSitter: () => void;
-}> = ({ gameState, pet, selectedIdx, onGiveMedicine, onHireSitter }) => {
-  const sitterActive = isSitterActive(gameState);
-  const option = selectedIdx % 2;
-
+}> = ({ pet, onGiveMedicine }) => {
   return (
     <div className="absolute inset-0 bg-[#f6f1e4]/96 flex flex-col justify-between p-4 text-[#2c2520]">
       <div className="flex items-center justify-between">
@@ -791,38 +818,27 @@ export const LcdHealthPanel: React.FC<{
         </span>
       </div>
 
-      <div className="space-y-2.5 my-auto">
-        <div
-          className={`p-3 rounded-xl border ${
-            option === 0 ? 'bg-white border-[#d96c45]' : 'bg-[#eee7da]/70 border-[#ddd2be]'
-          }`}
+      <div className="my-auto">
+        <button
+          type="button"
+          className="w-full text-left p-4 rounded-xl border bg-white border-[#d96c45] active:scale-[0.99] transition-transform cursor-pointer"
           onClick={onGiveMedicine}
         >
-          <p className="font-semibold text-xs">
+          <p className="font-semibold text-sm">
             {pet.sick
               ? `Medicine syringe (${pet.sickDosesRemaining} dose${pet.sickDosesRemaining === 1 ? '' : 's'} left)`
               : 'No medicine needed right now'}
           </p>
-          <p className="text-[11px] text-[#6c6157]">Restores +25 health and +10 energy</p>
-        </div>
-
-        <div
-          className={`p-3 rounded-xl border ${
-            option === 1 ? 'bg-white border-[#d96c45]' : 'bg-[#eee7da]/70 border-[#ddd2be]'
-          }`}
-          onClick={onHireSitter}
-        >
-          <p className="font-semibold text-xs">
-            Pet Sitter · {sitterActive ? 'Active now' : `${BALANCE.SITTER_COST} coins (3h)`}
+          <p className="text-xs text-[#6c6157] mt-1">
+            {pet.sick
+              ? 'Restores +25 health and +10 energy'
+              : `${pet.name} is feeling healthy`}
           </p>
-          <p className="text-[11px] text-[#6c6157] tabular-nums">
-            Pauses decay · {gameState.sitter.hiresToday}/{BALANCE.SITTER_MAX_HIRES_PER_DAY} hires today
-          </p>
-        </div>
+        </button>
       </div>
 
       <p className="text-[11px] text-center text-[#6c6157]">
-        LEFT / RIGHT to choose · OK to apply
+        {pet.sick ? 'OK to give medicine · BACK to return' : 'BACK to return'}
       </p>
     </div>
   );
@@ -833,8 +849,7 @@ export const LcdHealthPanel: React.FC<{
 /* -------------------------------------------------------------------------- */
 export const LcdStatsPanel: React.FC<{
   pet: PetData;
-  snapshot: BehaviorSnapshot | null;
-}> = ({ pet, snapshot }) => {
+}> = ({ pet }) => {
   const mood = computeMoodTier(pet);
   const hygieneCap = getHygieneCap(pet.poopCount);
   const species = SpeciesRegistry.get(pet.speciesId);
@@ -845,7 +860,6 @@ export const LcdStatsPanel: React.FC<{
     { label: 'Mood', val: Math.round(pet.happiness), color: '#c98d29' },
     { label: 'Energy', val: Math.round(pet.energy), color: '#5b8259' },
     { label: 'Health', val: Math.round(pet.health), color: pet.sick ? '#b83b2f' : '#58946b' },
-    { label: 'Smarts', val: Math.round(pet.intelligence ?? 10), color: '#5b6982' },
   ];
 
   return (
@@ -856,11 +870,11 @@ export const LcdStatsPanel: React.FC<{
           <span className="text-[11px] text-[#6c6157] ml-1.5">{species.stageNames[pet.stage]}</span>
         </div>
         <span className="text-[11px] font-mono tabular-nums text-[#6c6157]">
-          {pet.ageHours.toFixed(1)}h · {mood.replace('_', ' ')}
+          {formatPetAgeYears(pet)} · {mood.replace('_', ' ')}
         </span>
       </div>
 
-      <div className="space-y-2 my-auto">
+      <div className="space-y-2.5 my-auto">
         {rows.map((r) => (
           <div key={r.label} className="grid grid-cols-[62px_1fr_44px] items-center gap-2 text-xs">
             <span className="font-semibold text-[#3f3630]">{r.label}</span>
@@ -874,9 +888,7 @@ export const LcdStatsPanel: React.FC<{
         ))}
       </div>
 
-      <p className="text-[11px] text-center text-[#6c6157]">
-        Tricks: {(pet.learnedTricks ?? []).length}/4 · State: {snapshot?.state.replace('_', ' ') ?? 'IDLE'}
-      </p>
+      <div className="h-3" />
     </div>
   );
 };
@@ -1081,7 +1093,8 @@ export const LcdSitterPanel: React.FC<{
   gameState: GameState;
   pet: PetData;
   onHire: () => void;
-}> = ({ gameState, pet, onHire }) => {
+  onSendHome: () => void;
+}> = ({ gameState, pet, onHire, onSendHome }) => {
   const sitterActive = isSitterActive(gameState);
   const remainingMs = sitterActive && gameState.sitter.activeUntilMs
     ? Math.max(0, gameState.sitter.activeUntilMs - Date.now())
@@ -1107,8 +1120,8 @@ export const LcdSitterPanel: React.FC<{
         </p>
         <p className="text-xs text-[#5e544a] max-w-[240px] mx-auto leading-relaxed">
           {sitterActive
-            ? `Watching ${pet.name} for ${remH > 0 ? `${remH}h ` : ''}${remM}m more. All decay is paused.`
-            : `Pauses all stat decay for ${BALANCE.SITTER_DURATION_HOURS} hours while you're away.`}
+            ? `Watching ${pet.name} for ${remH > 0 ? `${remH}h ` : ''}${remM}m more. All needs stay steady.`
+            : `Keeps all needs steady for ${BALANCE.SITTER_DURATION_HOURS} hours while you're away.`}
         </p>
         <p
           className="text-xs font-semibold tabular-nums"
@@ -1124,25 +1137,30 @@ export const LcdSitterPanel: React.FC<{
         </p>
       </div>
 
-      <button
-        disabled={!canHire}
-        onClick={onHire}
-        className={`w-full py-2.5 rounded-xl text-xs font-semibold cursor-pointer ${
-          sitterActive
-            ? 'bg-[#d9e5d1] text-[#456b43] cursor-default'
-            : canHire
+      {sitterActive ? (
+        <button
+          onClick={onSendHome}
+          className="w-full py-2.5 rounded-xl text-xs font-semibold cursor-pointer bg-[#b84a39] hover:bg-[#a13d2e] text-white"
+        >
+          Send sitter home
+        </button>
+      ) : (
+        <button
+          disabled={!canHire}
+          onClick={onHire}
+          className={`w-full py-2.5 rounded-xl text-xs font-semibold cursor-pointer ${
+            canHire
               ? 'bg-[#5b8259] hover:bg-[#4d6f4b] text-white'
               : 'bg-[#e2d9c6] text-[#9b8f82] cursor-not-allowed'
-        }`}
-      >
-        {sitterActive
-          ? 'Sitter is watching your pup'
-          : limitReached
+          }`}
+        >
+          {limitReached
             ? 'Come back tomorrow'
             : !canAfford
               ? `Need ${BALANCE.SITTER_COST} coins`
               : `OK to hire (${BALANCE.SITTER_COST}c)`}
-      </button>
+        </button>
+      )}
     </div>
   );
 };

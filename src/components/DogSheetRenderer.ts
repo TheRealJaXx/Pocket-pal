@@ -1,6 +1,6 @@
-// Reusable canvas renderer for the exact original 1024x1024 (6x5) dog sprite sheet.
+// Reusable canvas renderer for the original 1024x1024 (6x5) dog sprite sheet
+// plus the new walk, jump, run, and 360° turnaround sprite sheets.
 // Zero redrawing, zero cross-fade ghosting, exact paw-center & ground-line anchor.
-// When a new walking animation sheet is provided later, swap only the `walk` source here.
 
 import {
   ALIGNED_H,
@@ -11,21 +11,53 @@ import {
   loadPreparedDogSheet,
   type PreparedDogSheet,
 } from '../core/DogSheetProcessor';
-import type { BehaviorSnapshot, EvolutionStage, TrickId } from '../core/types';
+import {
+  loadExtraDogSheets,
+  loadTeenDogSheets,
+  type ExtraDogSheets,
+  type ProcessedExtraFrame,
+  type TeenDogSheets,
+} from '../core/ExtraSheetsProcessor';
+import type { BehaviorSnapshot, EvolutionStage } from '../core/types';
 
 let preparedSheet: PreparedDogSheet | null = null;
-let preloadStarted = false;
+let extraSheets: ExtraDogSheets | null = null;
+let teenSheets: TeenDogSheets | null = null;
+let basePreloadStarted = false;
+let extraPreloadStarted = false;
+let teenPreloadStarted = false;
 
 export function preloadDogSheet(): void {
-  if (preloadStarted) return;
-  preloadStarted = true;
-  loadPreparedDogSheet()
-    .then((res) => {
-      preparedSheet = res;
-    })
-    .catch(() => {
-      preloadStarted = false;
-    });
+  if (!basePreloadStarted) {
+    basePreloadStarted = true;
+    loadPreparedDogSheet()
+      .then((res) => {
+        preparedSheet = res;
+      })
+      .catch(() => {
+        basePreloadStarted = false;
+      });
+  }
+  if (!extraPreloadStarted) {
+    extraPreloadStarted = true;
+    loadExtraDogSheets()
+      .then((res) => {
+        extraSheets = res;
+      })
+      .catch(() => {
+        extraPreloadStarted = false;
+      });
+  }
+  if (!teenPreloadStarted) {
+    teenPreloadStarted = true;
+    loadTeenDogSheets()
+      .then((res) => {
+        teenSheets = res;
+      })
+      .catch(() => {
+        teenPreloadStarted = false;
+      });
+  }
 }
 
 // Per-instance idle blink/pant state so the sitting dog feels alive on the console
@@ -104,15 +136,17 @@ function pickWeightedCol(
 function getStageScale(stage: EvolutionStage): number {
   switch (stage) {
     case 'TEEN':
-      return 0.84;
+      return 0.86;
     case 'ADULT':
-      return 0.94;
+      return 0.98;
     case 'BABY':
     case 'EGG':
     default:
-      return 0.72;
+      return 0.62;
   }
 }
+
+export type DogOverrideAnim = 'walk' | 'run' | 'jump' | 'lie_down' | 'turnA' | 'turnB';
 
 export interface DrawDogSheetOptions {
   stage: EvolutionStage;
@@ -120,24 +154,30 @@ export interface DrawDogSheetOptions {
   cx: number;
   groundY: number;
   timeSec: number;
-  activeTrick?: TrickId | null;
-  trickProgress?: number;
   musicBeatPulse?: number;
   scaleMultiplier?: number;
   forceFrame?: { row: number; col: number } | null;
+  overrideAnim?: DogOverrideAnim | null;
+  overrideFrameIdx?: number | null;
+  overrideTurnAngle?: number | null;
+  overrideFacing?: 1 | -1 | null;
+  overrideOffsetY?: number | null;
 }
 
 /**
- * Draws the exact original dog sprite frame centered horizontally on its paws
+ * Draws the aligned dog sprite frame centered horizontally on its paws
  * and anchored vertically on the ground line (with zero cross-fade ghosting).
  */
 export function drawDogSheet(
   ctx: CanvasRenderingContext2D,
   opts: DrawDogSheetOptions
 ): { jumpLiftPx: number } {
-  if (!preparedSheet) {
+  if (!preparedSheet && !(opts.stage === 'TEEN' && teenSheets)) {
     preloadDogSheet();
     return { jumpLiftPx: 0 };
+  }
+  if (!extraSheets || !teenSheets) {
+    preloadDogSheet();
   }
 
   const {
@@ -146,75 +186,232 @@ export function drawDogSheet(
     cx,
     groundY,
     timeSec,
-    activeTrick = null,
-    trickProgress = 0,
     musicBeatPulse = 0,
     scaleMultiplier = 1.0,
     forceFrame = null,
+    overrideAnim = null,
+    overrideFrameIdx = null,
+    overrideTurnAngle = null,
+    overrideFacing = null,
+    overrideOffsetY = null,
   } = opts;
 
-  let row = 4;
-  let col = 0;
-  let facing = behavior.facing;
-  let offsetY = behavior.bobY + behavior.jumpOffsetY;
+  let facing: 1 | -1 = overrideFacing ?? behavior.facing;
+  let offsetY = overrideOffsetY ?? behavior.bobY + behavior.jumpOffsetY;
   let sx = behavior.scaleX;
   let sy = behavior.scaleY;
 
-  // Map BehaviorSnapshot -> exact approved sprite-sheet frames
-  if (forceFrame) {
+  let chosenCanvas: HTMLCanvasElement | null = null;
+  let nativeLiftRaw = 0;
+
+  let row = 4;
+  let col = 0;
+
+  const pickExtra = (list: ProcessedExtraFrame[], idx: number): ProcessedExtraFrame => {
+    const safeIdx = ((Math.floor(idx) % list.length) + list.length) % list.length;
+    return list[safeIdx];
+  };
+
+  // Dedicated teenage dog sprite sheet path (walk, run, jump, turnaround, sleep, sick)
+  if (stage === 'TEEN' && teenSheets) {
+    if (overrideAnim === 'turnA' || overrideAnim === 'turnB') {
+      // 360° turnaround frames carry exact facing angles — never mirror!
+      facing = 1;
+      sx = 1;
+      sy = 1;
+      let idx: number;
+      if (overrideTurnAngle !== null) {
+        // Teen row order: f0=front(pi/2), f1=3/4R, f2=profR(0), f3=rearR, f4=back, f5=rearL, f6=profL, f7=3/4L
+        idx = ((Math.round(2 - (overrideTurnAngle / (Math.PI * 2)) * 8) % 8) + 8) % 8;
+      } else {
+        idx = overrideFrameIdx ?? Math.floor(timeSec * 6);
+      }
+      const frame = pickExtra(teenSheets.turn, idx);
+      chosenCanvas = frame.canvas;
+      nativeLiftRaw = frame.jumpOffsetPx;
+    } else if (overrideAnim === 'lie_down') {
+      facing = 1;
+      sx = 1;
+      sy = 1;
+      offsetY = overrideOffsetY ?? 0;
+      const step = Math.max(0, Math.min(3, Math.floor(overrideFrameIdx ?? 0)));
+      const seq: ProcessedExtraFrame[] = [
+        teenSheets.jump[teenSheets.jump.length - 1] ?? teenSheets.sleep[0],
+        teenSheets.sleep[0],
+        teenSheets.sleep[1] ?? teenSheets.sleep[0],
+        teenSheets.sleep[2] ?? teenSheets.sleep[0],
+      ];
+      const frame = seq[step];
+      chosenCanvas = frame.canvas;
+      nativeLiftRaw = frame.jumpOffsetPx;
+    } else if (overrideAnim === 'run') {
+      const idx =
+        overrideFrameIdx !== null
+          ? overrideFrameIdx
+          : Math.floor(behavior.stateElapsedSec * 12);
+      const frame = pickExtra(teenSheets.run, idx);
+      chosenCanvas = frame.canvas;
+      nativeLiftRaw = frame.jumpOffsetPx;
+    } else if (overrideAnim === 'walk') {
+      const idx =
+        overrideFrameIdx !== null
+          ? overrideFrameIdx
+          : Math.floor(behavior.stateElapsedSec * 9);
+      const frame = pickExtra(teenSheets.walk, idx);
+      chosenCanvas = frame.canvas;
+      nativeLiftRaw = frame.jumpOffsetPx;
+    } else if (overrideAnim === 'jump') {
+      const idx =
+        overrideFrameIdx !== null
+          ? Math.max(0, Math.min(teenSheets.jump.length - 1, Math.floor(overrideFrameIdx)))
+          : Math.floor(behavior.stateElapsedSec * 12);
+      const frame = teenSheets.jump[idx] ?? teenSheets.jump[3];
+      chosenCanvas = frame.canvas;
+      nativeLiftRaw = frame.jumpOffsetPx;
+    } else {
+      switch (behavior.clip) {
+        case 'WALK': {
+          const frame = pickExtra(teenSheets.walk, Math.floor(behavior.stateElapsedSec * 9));
+          chosenCanvas = frame.canvas;
+          nativeLiftRaw = frame.jumpOffsetPx;
+          break;
+        }
+        case 'HAPPY_JUMP': {
+          const frame = pickExtra(teenSheets.jump, Math.floor(behavior.stateElapsedSec * 12));
+          chosenCanvas = frame.canvas;
+          nativeLiftRaw = frame.jumpOffsetPx;
+          break;
+        }
+        case 'SICK': {
+          const frame = pickExtra(teenSheets.sick, Math.floor(behavior.stateElapsedSec * 2.8));
+          chosenCanvas = frame.canvas;
+          nativeLiftRaw = frame.jumpOffsetPx;
+          facing = 1;
+          offsetY = 0;
+          break;
+        }
+        case 'SLEEPING_FRAME': {
+          const frame = pickExtra(teenSheets.sleep, Math.floor(timeSec * 2.2));
+          chosenCanvas = frame.canvas;
+          nativeLiftRaw = frame.jumpOffsetPx;
+          facing = 1;
+          offsetY = 0;
+          break;
+        }
+        case 'HUNGRY': {
+          // Cute attentive front pose with gentle eager bounce
+          const frame = teenSheets.turn[0];
+          chosenCanvas = frame.canvas;
+          nativeLiftRaw = frame.jumpOffsetPx;
+          facing = 1;
+          const b = Math.abs(Math.sin(timeSec * 4.2));
+          sx *= 1 + b * 0.025;
+          sy *= 1 - b * 0.02;
+          break;
+        }
+        case 'IDLE_SITTING':
+        default: {
+          // Front-facing happy teen dog with occasional gentle 3/4 glance left/right
+          const cycle = timeSec % 9.0;
+          let idleIdx = 0;
+          if (cycle > 4.2 && cycle < 5.0) idleIdx = 1;
+          else if (cycle > 7.4 && cycle < 8.2) idleIdx = 7;
+          const frame = teenSheets.turn[idleIdx] ?? teenSheets.turn[0];
+          chosenCanvas = frame.canvas;
+          nativeLiftRaw = frame.jumpOffsetPx;
+          facing = 1;
+          const breathe = Math.sin(timeSec * 2.4) * 0.015;
+          sx *= 1 - breathe * 0.5;
+          sy *= 1 + breathe;
+          break;
+        }
+      }
+    }
+  } else if (overrideAnim === 'turnA' || overrideAnim === 'turnB') {
+    // 360° turnaround frames already carry true facing directions — never mirror!
+    facing = 1;
+    sx = 1;
+    sy = 1;
+    if (extraSheets) {
+      const list = overrideAnim === 'turnA' ? extraSheets.turnA : extraSheets.turnB;
+      const idx =
+        overrideTurnAngle !== null
+          ? Math.floor((((overrideTurnAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * list.length) % list.length
+          : overrideFrameIdx ?? Math.floor(timeSec * 8);
+      const frame = pickExtra(list, idx);
+      chosenCanvas = frame.canvas;
+      nativeLiftRaw = frame.jumpOffsetPx;
+    } else {
+      row = 4;
+      col = 0;
+    }
+  } else if (overrideAnim === 'lie_down') {
+    facing = 1;
+    sx = 1;
+    sy = 1;
+    offsetY = overrideOffsetY ?? 0;
+    row = 3;
+    col = Math.max(0, Math.min(3, Math.floor(overrideFrameIdx ?? 0)));
+  } else if (overrideAnim === 'run' && extraSheets) {
+    const idx =
+      overrideFrameIdx !== null
+        ? overrideFrameIdx
+        : Math.floor(behavior.stateElapsedSec * 16);
+    const frame = pickExtra(extraSheets.run, idx);
+    chosenCanvas = frame.canvas;
+    nativeLiftRaw = frame.jumpOffsetPx;
+  } else if (overrideAnim === 'walk' && extraSheets) {
+    const idx =
+      overrideFrameIdx !== null
+        ? overrideFrameIdx
+        : Math.floor(behavior.stateElapsedSec * 14);
+    const frame = pickExtra(extraSheets.walk, idx);
+    chosenCanvas = frame.canvas;
+    nativeLiftRaw = frame.jumpOffsetPx;
+  } else if (overrideAnim === 'jump' && extraSheets) {
+    const idx =
+      overrideFrameIdx !== null
+        ? Math.max(0, Math.min(extraSheets.jump.length - 1, Math.floor(overrideFrameIdx)))
+        : Math.floor(behavior.stateElapsedSec * 14);
+    const frame = extraSheets.jump[idx] ?? extraSheets.jump[5];
+    chosenCanvas = frame.canvas;
+    nativeLiftRaw = frame.jumpOffsetPx;
+  } else if (forceFrame) {
     row = forceFrame.row;
     col = forceFrame.col;
-  } else if (activeTrick) {
-    facing = 1;
-    if (activeTrick === 'sit') {
-      // Row 3 frames 1-3 (sit_lick)
-      const picked = pickWeightedCol('sit_lick', trickProgress * 0.95, false);
-      row = picked.row;
-      col = picked.col;
-    } else if (activeTrick === 'wave') {
-      // Friendly raised-paw peak frame from Row 2 with cheerful hop
-      row = 1;
-      col = 3;
-      offsetY = -Math.sin(trickProgress * Math.PI) * 14;
-      sx = 1 + Math.sin(trickProgress * Math.PI * 2) * 0.04;
-      sy = 1 - Math.sin(trickProgress * Math.PI * 2) * 0.04;
-    } else if (activeTrick === 'spin') {
-      // Playful spin using flipX across Row 2 happy pose
-      row = 1;
-      col = 2;
-      facing = Math.cos(trickProgress * Math.PI * 4) >= 0 ? 1 : -1;
-      offsetY = -Math.sin(trickProgress * Math.PI) * 20;
-    } else if (activeTrick === 'bow') {
-      // Low bow pose using Row 4 frame 1 stretched gently
-      row = 3;
-      col = 0;
-      const bow = Math.sin(trickProgress * Math.PI);
-      sx = 1 + bow * 0.07;
-      sy = 1 - bow * 0.06;
-    }
   } else {
     switch (behavior.clip) {
       case 'WALK': {
-        const picked = pickWeightedCol('walk', behavior.stateElapsedSec, true);
-        row = picked.row;
-        col = picked.col;
+        if (extraSheets) {
+          const frame = pickExtra(extraSheets.walk, Math.floor(behavior.stateElapsedSec * 14));
+          chosenCanvas = frame.canvas;
+          nativeLiftRaw = frame.jumpOffsetPx;
+        } else {
+          const picked = pickWeightedCol('walk', behavior.stateElapsedSec, true);
+          row = picked.row;
+          col = picked.col;
+        }
         break;
       }
       case 'HAPPY_JUMP': {
-        const picked = pickWeightedCol('play', behavior.stateElapsedSec, true);
-        row = picked.row;
-        col = picked.col;
+        if (extraSheets) {
+          const frame = pickExtra(extraSheets.jump, Math.floor(behavior.stateElapsedSec * 14));
+          chosenCanvas = frame.canvas;
+          nativeLiftRaw = frame.jumpOffsetPx;
+        } else {
+          const picked = pickWeightedCol('play', behavior.stateElapsedSec, true);
+          row = picked.row;
+          col = picked.col;
+        }
         break;
       }
       case 'HUNGRY': {
-        // Ping-pong frames 4-6 with bone bubble intact
         const picked = pickWeightedCol('hungry', behavior.stateElapsedSec, true);
         row = picked.row;
         col = picked.col;
         break;
       }
       case 'SICK': {
-        // Static at center, cycling Row 4 (clean frames + swirl) slowly
         const seq = [0, 1, 2, 3, 4, 5, 4, 3, 2, 1];
         const idx = Math.floor(behavior.stateElapsedSec * 1.4) % seq.length;
         row = 3;
@@ -224,7 +421,6 @@ export function drawDogSheet(
         break;
       }
       case 'SLEEPING_FRAME': {
-        // Clean eyes-closed sleeping pose (Row 4, column 4 / index 3) — NO scribble!
         row = 3;
         col = 3;
         offsetY = 0;
@@ -239,14 +435,29 @@ export function drawDogSheet(
     }
   }
 
-  // Subtle music beat groove (only when healthy & awake)
-  if (musicBeatPulse > 0.01 && behavior.clip !== 'SICK' && behavior.clip !== 'SLEEPING_FRAME') {
+  // Subtle music beat groove (only when healthy, awake, and not turning/lying down)
+  if (
+    musicBeatPulse > 0.01 &&
+    behavior.clip !== 'SICK' &&
+    behavior.clip !== 'SLEEPING_FRAME' &&
+    overrideAnim !== 'turnA' &&
+    overrideAnim !== 'turnB' &&
+    overrideAnim !== 'lie_down'
+  ) {
     offsetY -= musicBeatPulse * 5;
     sx *= 1 + musicBeatPulse * 0.03;
     sy *= 1 - musicBeatPulse * 0.03;
   }
 
-  const frameObj = preparedSheet.frames[row]?.[col] ?? preparedSheet.frames[4][0];
+  if (!chosenCanvas && preparedSheet) {
+    const frameObj = preparedSheet.frames[row]?.[col] ?? preparedSheet.frames[4][0];
+    chosenCanvas = frameObj.canvas;
+    nativeLiftRaw = frameObj.metrics.jumpOffsetPx;
+  }
+  if (!chosenCanvas) {
+    return { jumpLiftPx: 0 };
+  }
+
   const drawScale = getStageScale(stage) * scaleMultiplier;
 
   ctx.save();
@@ -255,7 +466,7 @@ export function drawDogSheet(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(
-    frameObj.canvas,
+    chosenCanvas,
     -ANCHOR_X * drawScale,
     -GROUND_Y * drawScale,
     ALIGNED_W * drawScale,
@@ -263,6 +474,6 @@ export function drawDogSheet(
   );
   ctx.restore();
 
-  const nativeLift = frameObj.metrics.jumpOffsetPx * drawScale;
+  const nativeLift = nativeLiftRaw * drawScale;
   return { jumpLiftPx: Math.max(0, -offsetY + nativeLift) };
 }

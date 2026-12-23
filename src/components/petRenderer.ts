@@ -10,132 +10,302 @@ export function getTimeOfDayBand(): 'dawn' | 'day' | 'golden' | 'dusk' | 'night'
 }
 
 /**
+ * Draws a moon & twinkling stars inside a given rectangular/clipped sky region.
+ */
+function drawNightSkyDetails(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  cutColor: string,
+  timeSec: number,
+  starCount: number,
+  moonRadius: number
+): void {
+  const moonX = x + w * 0.72;
+  const moonY = y + h * 0.34;
+  ctx.fillStyle = 'rgba(255, 244, 200, 0.94)';
+  ctx.beginPath();
+  ctx.arc(moonX, moonY, moonRadius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = cutColor;
+  ctx.beginPath();
+  ctx.arc(moonX + moonRadius * 0.28, moonY - moonRadius * 0.12, moonRadius * 0.86, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let i = 0; i < starCount; i++) {
+    const sx = x + ((i * 0.37 + 0.12) % 0.88) * w;
+    const sy = y + ((i * 0.29 + 0.14) % 0.72) * h;
+    const alpha = 0.45 + 0.42 * Math.sin(timeSec * 1.6 + i * 1.7);
+    ctx.fillStyle = `rgba(255, 248, 220, ${Math.max(0.15, alpha).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(sx, sy, i % 2 === 0 ? Math.max(1.4, moonRadius * 0.14) : Math.max(1.1, moonRadius * 0.1), 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/**
  * Draws the cozy room background for the LCD viewport based on the active theme,
  * real local time of day, and sleeping state.
+ * Supports a wider scrollable world (worldW >= viewW) while keeping indoor rooms
+ * strictly indoors when sleeping or at night!
  */
 export function drawRoomBackground(
   ctx: CanvasRenderingContext2D,
-  w: number,
+  viewW: number,
   h: number,
   theme: RoomTheme,
-  isSleeping: boolean,
-  timeSec: number
+  _isSleeping: boolean,
+  timeSec: number,
+  worldW = viewW,
+  camX = 0
 ): void {
-  const floorY = h * 0.72;
-  const band = isSleeping ? 'night' : getTimeOfDayBand();
+  const floorY = h * 0.67;
+  // Always honor real local time of day so daytime naps stay bright and sunny!
+  const band = getTimeOfDayBand();
   const isNight = band === 'night';
   const isOutdoor = theme.id === 'meadow' || theme.id === 'park';
 
-  // Sky / Wall gradient
+  // -----------------------------
+  // 1) SKY / WALL BASE GRADIENT (screen-space)
+  // -----------------------------
   const skyGrad = ctx.createLinearGradient(0, 0, 0, floorY);
-  if (isNight) {
-    skyGrad.addColorStop(0, theme.nightSkyTop);
-    skyGrad.addColorStop(1, theme.nightSkyBottom);
-  } else if (isOutdoor && band === 'dawn') {
-    skyGrad.addColorStop(0, '#f2c9b8');
-    skyGrad.addColorStop(1, '#fae8d4');
-  } else if (isOutdoor && band === 'golden') {
-    skyGrad.addColorStop(0, '#f0be8f');
-    skyGrad.addColorStop(1, '#fae4bd');
-  } else if (isOutdoor && band === 'dusk') {
-    skyGrad.addColorStop(0, '#6a658f');
-    skyGrad.addColorStop(1, '#d9a4a0');
+  if (isOutdoor) {
+    if (isNight) {
+      skyGrad.addColorStop(0, theme.nightSkyTop);
+      skyGrad.addColorStop(1, theme.nightSkyBottom);
+    } else if (band === 'dawn') {
+      skyGrad.addColorStop(0, '#f2c9b8');
+      skyGrad.addColorStop(1, '#fae8d4');
+    } else if (band === 'golden') {
+      skyGrad.addColorStop(0, '#f0be8f');
+      skyGrad.addColorStop(1, '#fae4bd');
+    } else if (band === 'dusk') {
+      skyGrad.addColorStop(0, '#6a658f');
+      skyGrad.addColorStop(1, '#d9a4a0');
+    } else {
+      skyGrad.addColorStop(0, theme.skyTop);
+      skyGrad.addColorStop(1, theme.skyBottom);
+    }
+  } else if (theme.id === 'bedroom') {
+    if (isNight) {
+      skyGrad.addColorStop(0, '#3f3848');
+      skyGrad.addColorStop(1, '#584b58');
+    } else if (band === 'dusk') {
+      skyGrad.addColorStop(0, '#cbb0a3');
+      skyGrad.addColorStop(1, '#e0c7b4');
+    } else {
+      skyGrad.addColorStop(0, theme.skyTop);
+      skyGrad.addColorStop(1, theme.skyBottom);
+    }
   } else {
-    skyGrad.addColorStop(0, theme.skyTop);
-    skyGrad.addColorStop(1, theme.skyBottom);
+    // cabin indoor wood walls stay warm & cozy even at night
+    if (isNight) {
+      skyGrad.addColorStop(0, '#4a3528');
+      skyGrad.addColorStop(1, '#634634');
+    } else if (band === 'dusk') {
+      skyGrad.addColorStop(0, '#b89474');
+      skyGrad.addColorStop(1, '#d2b08e');
+    } else {
+      skyGrad.addColorStop(0, theme.skyTop);
+      skyGrad.addColorStop(1, theme.skyBottom);
+    }
   }
   ctx.fillStyle = skyGrad;
-  ctx.fillRect(0, 0, w, floorY + 2);
+  ctx.fillRect(0, 0, viewW, floorY + 2);
 
-  if (isNight || (isOutdoor && band === 'dusk')) {
-    // Cozy crescent moon & twinkling stars
-    ctx.fillStyle = isNight ? 'rgba(255, 244, 200, 0.9)' : 'rgba(255, 245, 215, 0.7)';
-    ctx.beginPath();
-    ctx.arc(w * 0.82, h * 0.2, 16, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = isNight ? theme.nightSkyTop : '#6a658f';
-    ctx.beginPath();
-    ctx.arc(w * 0.845, h * 0.185, 14, 0, Math.PI * 2);
-    ctx.fill();
-
-    const stars = [
-      [0.14, 0.15], [0.28, 0.26], [0.44, 0.13], [0.58, 0.24], [0.71, 0.11], [0.2, 0.36],
-    ];
-    for (let i = 0; i < stars.length; i++) {
-      const alpha = (isNight ? 0.5 : 0.32) + 0.38 * Math.sin(timeSec * 1.6 + i * 1.7);
-      ctx.fillStyle = `rgba(255, 248, 220, ${Math.max(0.1, alpha).toFixed(2)})`;
+  // -----------------------------
+  // 2) OUTDOOR CELESTIAL LAYER (subtle parallax — outdoor themes ONLY!)
+  // -----------------------------
+  if (isOutdoor) {
+    const px = -camX * 0.25;
+    if (isNight || band === 'dusk') {
+      const cutCol = isNight ? theme.nightSkyTop : '#6a658f';
+      drawNightSkyDetails(ctx, px, 0, viewW + 90, floorY * 0.85, cutCol, timeSec, 11, 16);
+    } else {
+      const sunX = (band === 'golden' ? viewW * 0.78 : band === 'dawn' ? viewW * 0.25 : viewW * 0.84) + px;
+      const sunY = band === 'golden' || band === 'dawn' ? h * 0.32 : h * 0.18;
+      const halo = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 56);
+      halo.addColorStop(0, band === 'golden' ? 'rgba(255, 214, 130, 0.55)' : 'rgba(255, 246, 196, 0.45)');
+      halo.addColorStop(1, 'rgba(255, 246, 196, 0)');
+      ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(w * stars[i][0], h * stars[i][1], i % 2 === 0 ? 2 : 1.5, 0, Math.PI * 2);
+      ctx.arc(sunX, sunY, 56, 0, Math.PI * 2);
       ctx.fill();
+
+      ctx.fillStyle = band === 'golden' ? 'rgba(255, 224, 148, 0.92)' : 'rgba(255, 244, 185, 0.88)';
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 19, 0, Math.PI * 2);
+      ctx.fill();
+
+      const drawCloud = (cx: number, cy: number, s: number) => {
+        ctx.fillStyle = band === 'golden' ? 'rgba(255, 242, 224, 0.72)' : 'rgba(255, 255, 255, 0.68)';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 12 * s, 0, Math.PI * 2);
+        ctx.arc(cx + 13 * s, cy - 4 * s, 14 * s, 0, Math.PI * 2);
+        ctx.arc(cx + 28 * s, cy, 11 * s, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      const wrapW = viewW + 220;
+      drawCloud(((timeSec * 4 + px) % wrapW + wrapW) % wrapW - 60, h * 0.2, 1.0);
+      drawCloud(((timeSec * 2.5 + 170 + px) % wrapW + wrapW) % wrapW - 60, h * 0.3, 0.78);
+      drawCloud(((timeSec * 3.1 + 360 + px) % wrapW + wrapW) % wrapW - 60, h * 0.23, 0.88);
     }
-  } else if (theme.id === 'meadow') {
-    // Soft sun halo & sunbeams
-    const sunX = band === 'golden' ? w * 0.76 : band === 'dawn' ? w * 0.22 : w * 0.82;
-    const sunY = band === 'golden' || band === 'dawn' ? h * 0.34 : h * 0.18;
-    const halo = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 56);
-    halo.addColorStop(0, band === 'golden' ? 'rgba(255, 214, 130, 0.55)' : 'rgba(255, 246, 196, 0.45)');
-    halo.addColorStop(1, 'rgba(255, 246, 196, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, 56, 0, Math.PI * 2);
-    ctx.fill();
+  }
 
-    ctx.fillStyle = band === 'golden' ? 'rgba(255, 224, 148, 0.92)' : 'rgba(255, 244, 185, 0.88)';
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, 19, 0, Math.PI * 2);
-    ctx.fill();
+  // -----------------------------
+  // 3) WORLD-SPACE WALL / SCENERY LAYER (scrolls 1:1 with camX)
+  // -----------------------------
+  ctx.save();
+  ctx.translate(-camX, 0);
 
-    const drawCloud = (cx: number, cy: number, s: number) => {
-      ctx.fillStyle = band === 'golden' ? 'rgba(255, 242, 224, 0.72)' : 'rgba(255, 255, 255, 0.68)';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 12 * s, 0, Math.PI * 2);
-      ctx.arc(cx + 13 * s, cy - 4 * s, 14 * s, 0, Math.PI * 2);
-      ctx.arc(cx + 28 * s, cy, 11 * s, 0, Math.PI * 2);
-      ctx.fill();
-    };
-    const drift1 = ((timeSec * 4) % (w + 90)) - 45;
-    const drift2 = ((timeSec * 2.5 + 160) % (w + 90)) - 45;
-    drawCloud(drift1, h * 0.2, 1.0);
-    drawCloud(drift2, h * 0.3, 0.78);
-
-    // Distant rolling hills
-    ctx.fillStyle = '#c1d8a8';
+  if (theme.id === 'meadow') {
+    // Distant rolling hills spanning the entire scrollable meadow (stay visible at night!)
+    ctx.fillStyle = isNight ? '#243a32' : band === 'dusk' ? '#586e5c' : '#b2cf97';
     ctx.beginPath();
-    ctx.moveTo(0, floorY);
-    ctx.quadraticCurveTo(w * 0.26, floorY - 38, w * 0.56, floorY - 12);
-    ctx.quadraticCurveTo(w * 0.82, floorY - 46, w, floorY - 14);
-    ctx.lineTo(w, floorY);
+    ctx.moveTo(-20, floorY);
+    for (let x = 0; x <= worldW + 120; x += 180) {
+      ctx.quadraticCurveTo(x + 90, floorY - 56, x + 180, floorY - 18);
+    }
+    ctx.lineTo(worldW + 40, floorY);
     ctx.closePath();
     ctx.fill();
+
+    ctx.fillStyle = isNight ? '#2d473a' : band === 'dusk' ? '#688069' : '#c1d8a8';
+    ctx.beginPath();
+    ctx.moveTo(-20, floorY);
+    ctx.quadraticCurveTo(worldW * 0.14, floorY - 40, worldW * 0.3, floorY - 12);
+    ctx.quadraticCurveTo(worldW * 0.46, floorY - 46, worldW * 0.64, floorY - 14);
+    ctx.quadraticCurveTo(worldW * 0.82, floorY - 44, worldW + 20, floorY - 10);
+    ctx.lineTo(worldW + 20, floorY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Scattered cozy wildflower bushes along the back meadow edge
+    const bushSpots = [62, 198, 496, 650];
+    for (const bx of bushSpots) {
+      ctx.fillStyle = isNight ? '#21382e' : '#7ba668';
+      ctx.beginPath();
+      ctx.arc(bx - 12, floorY - 6, 12, Math.PI, 0);
+      ctx.arc(bx + 2, floorY - 10, 16, Math.PI, 0);
+      ctx.arc(bx + 18, floorY - 5, 11, Math.PI, 0);
+      ctx.fill();
+      if (!isNight) {
+        ctx.fillStyle = '#fff0b8';
+        ctx.beginPath();
+        ctx.arc(bx - 6, floorY - 10, 2.4, 0, Math.PI * 2);
+        ctx.arc(bx + 10, floorY - 13, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   } else if (theme.id === 'bedroom') {
-    // Subtle vertical wallpaper stripes
-    ctx.fillStyle = 'rgba(180, 140, 100, 0.12)';
-    for (let x = 0; x < w; x += 28) {
+    // Subtle vertical wallpaper stripes across the entire wide bedroom
+    ctx.fillStyle = isNight ? 'rgba(20, 14, 28, 0.22)' : 'rgba(180, 140, 100, 0.12)';
+    for (let x = 0; x < worldW; x += 28) {
       ctx.fillRect(x, 0, 8, floorY);
     }
-    // Cozy arched window
-    ctx.fillStyle = '#d7ecf2';
-    ctx.strokeStyle = '#9e7552';
+
+    // Helper for cozy arched bedroom window showing real sky (or night moon & stars!)
+    const drawBedroomWindow = (wx: number, wy: number, ww: number, wh: number) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(wx, wy, ww, wh, [ww / 2, ww / 2, 4, 4]);
+      ctx.clip();
+      const winGrad = ctx.createLinearGradient(0, wy, 0, wy + wh);
+      if (isNight) {
+        winGrad.addColorStop(0, '#182238');
+        winGrad.addColorStop(1, '#2b395c');
+      } else if (band === 'dusk') {
+        winGrad.addColorStop(0, '#6c648f');
+        winGrad.addColorStop(1, '#d89fa0');
+      } else if (band === 'golden') {
+        winGrad.addColorStop(0, '#f0be8f');
+        winGrad.addColorStop(1, '#fae4bd');
+      } else {
+        winGrad.addColorStop(0, '#b9e0ed');
+        winGrad.addColorStop(1, '#e6f5f9');
+      }
+      ctx.fillStyle = winGrad;
+      ctx.fillRect(wx, wy, ww, wh);
+      if (isNight || band === 'dusk') {
+        drawNightSkyDetails(ctx, wx, wy, ww, wh, isNight ? '#182238' : '#6c648f', timeSec, 5, 9);
+      } else {
+        // Soft fluffy daytime cloud outside window
+        ctx.fillStyle = 'rgba(255,255,255,0.72)';
+        ctx.beginPath();
+        ctx.arc(wx + ww * 0.35, wy + wh * 0.38, 10, 0, Math.PI * 2);
+        ctx.arc(wx + ww * 0.5, wy + wh * 0.34, 12, 0, Math.PI * 2);
+        ctx.arc(wx + ww * 0.65, wy + wh * 0.39, 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = isNight ? '#5c4636' : '#9e7552';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.roundRect(wx, wy, ww, wh, [ww / 2, ww / 2, 4, 4]);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(wx + ww / 2, wy);
+      ctx.lineTo(wx + ww / 2, wy + wh);
+      ctx.moveTo(wx, wy + wh * 0.54);
+      ctx.lineTo(wx + ww, wy + wh * 0.54);
+      ctx.stroke();
+
+      // Cozy window sill
+      ctx.fillStyle = isNight ? '#6e5642' : '#c9a682';
+      ctx.fillRect(wx - 5, wy + wh - 2, ww + 10, 7);
+    };
+
+    // Two cozy windows across the wide bedroom + framed paw art between them
+    drawBedroomWindow(108, h * 0.13, 72, 86);
+    drawBedroomWindow(408, h * 0.13, 68, 86);
+
+    // Framed pastel paw print above the bed area
+    ctx.fillStyle = isNight ? '#4a3d38' : '#f7efe1';
+    ctx.strokeStyle = isNight ? '#5c4636' : '#9e7552';
     ctx.lineWidth = 4;
+    ctx.fillRect(328, h * 0.18, 64, 48);
+    ctx.strokeRect(328, h * 0.18, 64, 48);
+    ctx.fillStyle = isNight ? '#8f523a' : '#d97a54';
     ctx.beginPath();
-    ctx.roundRect(w * 0.62, h * 0.12, 74, 86, [36, 36, 4, 4]);
+    ctx.arc(360, h * 0.18 + 29, 7, 0, Math.PI * 2);
+    ctx.arc(350, h * 0.18 + 19, 3.6, 0, Math.PI * 2);
+    ctx.arc(360, h * 0.18 + 15, 3.8, 0, Math.PI * 2);
+    ctx.arc(370, h * 0.18 + 19, 3.6, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
+
+    // Small pennant/wall shelf on the far right side for cozy exploration
+    ctx.fillStyle = isNight ? '#5e4634' : '#b88c64';
+    ctx.fillRect(584, h * 0.34, 84, 7);
+    ctx.fillStyle = isNight ? '#3a6242' : '#65a662';
     ctx.beginPath();
-    ctx.moveTo(w * 0.62 + 37, h * 0.12);
-    ctx.lineTo(w * 0.62 + 37, h * 0.12 + 86);
-    ctx.moveTo(w * 0.62, h * 0.12 + 46);
-    ctx.lineTo(w * 0.62 + 74, h * 0.12 + 46);
-    ctx.stroke();
-    // Baseboard
-    ctx.fillStyle = '#e7d2b4';
-    ctx.fillRect(0, floorY - 12, w, 12);
+    ctx.arc(604, h * 0.34 - 8, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = isNight ? '#7a452d' : '#c76e46';
+    ctx.fillRect(597, h * 0.34 - 7, 14, 7);
+    ctx.fillStyle = isNight ? '#8c6b3d' : '#e6b84c';
+    ctx.fillRect(634, h * 0.34 - 16, 12, 16);
+    ctx.fillStyle = isNight ? '#5e4634' : '#4f8699';
+    ctx.fillRect(648, h * 0.34 - 12, 10, 12);
+
+    // Baseboard along the entire bedroom
+    ctx.fillStyle = isNight ? '#5c4b42' : '#e7d2b4';
+    ctx.fillRect(0, floorY - 12, worldW, 12);
   } else if (theme.id === 'park') {
-    // Picket fence across the back
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
-    ctx.fillRect(0, floorY - 26, w, 5);
-    ctx.fillRect(0, floorY - 12, w, 5);
-    for (let x = 6; x < w; x += 22) {
+    // Distant bush silhouettes across the full park (visible day & night!)
+    ctx.fillStyle = isNight ? 'rgba(32, 62, 48, 0.72)' : 'rgba(98, 152, 92, 0.45)';
+    for (let x = 20; x < worldW; x += 78) {
+      ctx.beginPath();
+      ctx.arc(x, floorY - 40, 24, Math.PI, 0);
+      ctx.fill();
+    }
+    // Picket fence spanning the entire wide park
+    ctx.fillStyle = isNight ? 'rgba(130, 145, 160, 0.72)' : 'rgba(255, 255, 255, 0.82)';
+    ctx.fillRect(0, floorY - 26, worldW, 5);
+    ctx.fillRect(0, floorY - 12, worldW, 5);
+    for (let x = 6; x < worldW; x += 22) {
       ctx.beginPath();
       ctx.moveTo(x, floorY);
       ctx.lineTo(x, floorY - 34);
@@ -145,76 +315,155 @@ export function drawRoomBackground(
       ctx.closePath();
       ctx.fill();
     }
-    // Distant bush silhouettes
-    ctx.fillStyle = 'rgba(98, 152, 92, 0.45)';
-    for (let x = 20; x < w; x += 78) {
-      ctx.beginPath();
-      ctx.arc(x, floorY - 40, 24, Math.PI, 0);
-      ctx.fill();
-    }
   } else if (theme.id === 'cabin') {
-    // Warm timber plank wall
-    ctx.strokeStyle = 'rgba(130, 90, 56, 0.18)';
+    // Warm timber plank wall spanning entire cabin (stays cozy indoors at night!)
+    ctx.strokeStyle = isNight ? 'rgba(28, 18, 12, 0.35)' : 'rgba(130, 90, 56, 0.18)';
     ctx.lineWidth = 2;
     for (let y = 26; y < floorY; y += 26) {
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
+      ctx.lineTo(worldW, y);
       ctx.stroke();
     }
-    // Framed mountain print
-    ctx.fillStyle = '#f5ebdc';
-    ctx.strokeStyle = '#734f33';
+
+    // Framed mountain print on left wall
+    ctx.fillStyle = isNight ? '#5c4b40' : '#f5ebdc';
+    ctx.strokeStyle = isNight ? '#3d2a1c' : '#734f33';
     ctx.lineWidth = 4;
-    ctx.strokeRect(w * 0.12, h * 0.16, 66, 48);
-    ctx.fillRect(w * 0.12, h * 0.16, 66, 48);
-    ctx.fillStyle = '#c4774c';
+    ctx.strokeRect(110, h * 0.16, 68, 48);
+    ctx.fillRect(110, h * 0.16, 68, 48);
+    ctx.fillStyle = isNight ? '#6e3d28' : '#c4774c';
     ctx.beginPath();
-    ctx.moveTo(w * 0.12 + 8, h * 0.16 + 40);
-    ctx.lineTo(w * 0.12 + 28, h * 0.16 + 16);
-    ctx.lineTo(w * 0.12 + 48, h * 0.16 + 40);
+    ctx.moveTo(118, h * 0.16 + 40);
+    ctx.lineTo(138, h * 0.16 + 16);
+    ctx.lineTo(158, h * 0.16 + 40);
     ctx.closePath();
     ctx.fill();
+
+    // Cozy rectangular cabin window showing night moon/stars or daytime pines
+    const wx = 398;
+    const wy = h * 0.14;
+    const ww = 76;
+    const wh = 68;
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(wx, wy, ww, wh, 5);
+    ctx.clip();
+    ctx.fillStyle = isNight ? '#1b263d' : band === 'dusk' ? '#6c648f' : '#c6e5ed';
+    ctx.fillRect(wx, wy, ww, wh);
+    if (isNight || band === 'dusk') {
+      drawNightSkyDetails(ctx, wx, wy, ww, wh, isNight ? '#1b263d' : '#6c648f', timeSec, 5, 8);
+    }
+    // Distant pine silhouettes in window
+    ctx.fillStyle = isNight ? '#1a2f26' : '#5e8c61';
+    for (const tx of [wx + 18, wx + 44, wx + 68]) {
+      ctx.beginPath();
+      ctx.moveTo(tx - 10, wy + wh);
+      ctx.lineTo(tx, wy + wh - 24);
+      ctx.lineTo(tx + 10, wy + wh);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.strokeStyle = isNight ? '#3d2a1c' : '#734f33';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(wx, wy, ww, wh);
+    ctx.beginPath();
+    ctx.moveTo(wx + ww / 2, wy);
+    ctx.lineTo(wx + ww / 2, wy + wh);
+    ctx.stroke();
+
+    // Framed woven wreath on far right wall
+    ctx.strokeStyle = isNight ? '#355c3c' : '#5b8a5a';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(620, h * 0.25, 18, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#c75243';
+    ctx.beginPath();
+    ctx.arc(620, h * 0.25 - 18, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Baseboard
+    ctx.fillStyle = isNight ? '#3b281c' : '#8c6240';
+    ctx.fillRect(0, floorY - 12, worldW, 12);
   }
 
-  // Floor gradient
+  // -----------------------------
+  // 4) FLOOR GRADIENT & TEXTURE (world-space)
+  // -----------------------------
   const floorGrad = ctx.createLinearGradient(0, floorY, 0, h);
   if (isNight) {
-    floorGrad.addColorStop(0, '#3a4a3f');
-    floorGrad.addColorStop(1, '#26332a');
+    if (isOutdoor) {
+      floorGrad.addColorStop(0, '#3a4a3f');
+      floorGrad.addColorStop(1, '#26332a');
+    } else if (theme.id === 'bedroom') {
+      floorGrad.addColorStop(0, '#6a5042');
+      floorGrad.addColorStop(1, '#4c382d');
+    } else {
+      floorGrad.addColorStop(0, '#5a3d2a');
+      floorGrad.addColorStop(1, '#3d281b');
+    }
   } else {
     floorGrad.addColorStop(0, theme.floorTop);
     floorGrad.addColorStop(1, theme.floorBottom);
   }
   ctx.fillStyle = floorGrad;
-  ctx.fillRect(0, floorY, w, h - floorY);
+  ctx.fillRect(0, floorY, worldW, h - floorY);
 
   // Subtle horizon line
-  ctx.strokeStyle = isNight ? 'rgba(20, 26, 22, 0.45)' : 'rgba(60, 55, 42, 0.18)';
+  ctx.strokeStyle = isNight ? 'rgba(20, 18, 16, 0.45)' : 'rgba(60, 55, 42, 0.18)';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(0, floorY);
-  ctx.lineTo(w, floorY);
+  ctx.lineTo(worldW, floorY);
   ctx.stroke();
 
-  // Floor texture details
-  if (!isNight && theme.id === 'bedroom') {
-    ctx.fillStyle = 'rgba(210, 108, 70, 0.35)';
+  // Floor texture details across wide world
+  if (theme.id === 'bedroom') {
+    // Cozy oval rug centered cleanly beneath the foreground pet bed
+    ctx.fillStyle = isNight ? 'rgba(130, 68, 52, 0.45)' : 'rgba(210, 108, 70, 0.35)';
     ctx.beginPath();
-    ctx.ellipse(w * 0.5, floorY + 34, 88, 18, 0, 0, Math.PI * 2);
+    ctx.ellipse(worldW * 0.5, h * 0.855, 98, 19, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 240, 220, 0.55)';
+    ctx.strokeStyle = isNight ? 'rgba(195, 175, 150, 0.35)' : 'rgba(255, 240, 220, 0.55)';
     ctx.lineWidth = 2;
     ctx.stroke();
+
+    // Subtle wood floorboard seams
+    ctx.strokeStyle = isNight ? 'rgba(35, 22, 16, 0.25)' : 'rgba(120, 88, 60, 0.12)';
+    ctx.lineWidth = 1.5;
+    for (let x = 40; x < worldW; x += 68) {
+      ctx.beginPath();
+      ctx.moveTo(x, floorY);
+      ctx.lineTo(x - 18, h);
+      ctx.stroke();
+    }
+  } else if (theme.id === 'cabin') {
+    ctx.strokeStyle = isNight ? 'rgba(26, 16, 10, 0.32)' : 'rgba(100, 65, 38, 0.16)';
+    ctx.lineWidth = 1.5;
+    for (let x = 48; x < worldW; x += 72) {
+      ctx.beginPath();
+      ctx.moveTo(x, floorY);
+      ctx.lineTo(x - 20, h);
+      ctx.stroke();
+    }
+    // Cozy cabin runner rug centered beneath the foreground bed
+    ctx.fillStyle = isNight ? 'rgba(110, 48, 38, 0.45)' : 'rgba(176, 86, 56, 0.28)';
+    ctx.beginPath();
+    ctx.roundRect(worldW * 0.5 - 92, h * 0.81, 184, 34, 8);
+    ctx.fill();
   } else if (!isNight && (theme.id === 'meadow' || theme.id === 'park')) {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-    const tufts = [0.14, 0.31, 0.67, 0.85];
+    const tufts = [0.08, 0.2, 0.34, 0.48, 0.62, 0.74, 0.88];
     for (const tx of tufts) {
       ctx.beginPath();
-      ctx.arc(w * tx, floorY + 26, 2.5, 0, Math.PI * 2);
+      ctx.arc(worldW * tx, floorY + 34, 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
+
+  ctx.restore();
 }
 
 /**

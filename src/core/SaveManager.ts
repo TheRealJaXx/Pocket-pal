@@ -25,6 +25,12 @@ export const SaveManager = {
         pets: parsed.pets.map((p) => ({
           ...p,
           speciesId: 'dog',
+          hatchedAtMs:
+            typeof p.hatchedAtMs === 'number'
+              ? p.hatchedAtMs
+              : p.hatched && p.stage !== 'EGG'
+                ? now - Math.max(0, p.ageHours ?? 0) * 3600000
+                : null,
         })),
         activeBed: parsed.activeBed ?? defaults.activeBed,
         activeDecor: parsed.activeDecor ?? defaults.activeDecor,

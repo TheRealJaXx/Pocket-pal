@@ -53,6 +53,7 @@ export function createPet(slotIndex: number, name: string, speciesId: SpeciesId 
     ageHours: 0,
     eggElapsedSec: 0,
     hatched: false,
+    hatchedAtMs: null,
 
     hunger: 78,
     hygiene: 92,
@@ -186,6 +187,17 @@ export function getHygieneCap(poopCount: number): number {
   return Math.max(BALANCE.FLOOR_HYGIENE, 100 - poopCount * BALANCE.POOP_HYGIENE_CAP_PENALTY);
 }
 
+export function getPetAgeYears(pet: PetData): number {
+  if (pet.stage === 'EGG' || !pet.hatched) return 0;
+  return Math.floor(Math.max(0, pet.ageHours) / BALANCE.HOURS_PER_YEAR);
+}
+
+export function formatPetAgeYears(pet: PetData): string {
+  if (pet.stage === 'EGG' || !pet.hatched) return 'Egg';
+  const years = getPetAgeYears(pet);
+  return `${years} yr${years === 1 ? '' : 's'}`;
+}
+
 /**
  * Computes a contextual thought-bubble want/request for the pet.
  */
@@ -277,11 +289,43 @@ export function advanceSimulation(
   elapsedSecondsRaw: number,
   now = Date.now(),
   isOfflineCatchup = false
-): { state: GameState; summary: OfflineSummary | null; hatchedPetIds: string[] } {
+): {
+  state: GameState;
+  summary: OfflineSummary | null;
+  hatchedPetIds: string[];
+  birthdayPets: Array<{ id: string; name: string; years: number }>;
+} {
   let nextState = syncDailyResets(state, now);
   const rawHours = Math.max(0, elapsedSecondsRaw / 3600);
   const cappedHours = Math.min(BALANCE.MAX_OFFLINE_HOURS, rawHours);
-  const sitterActive = isSitterActive(nextState, now);
+
+  // Calculate exact sitter coverage across the capped elapsed window [startMs, now]
+  const startMs = now - cappedHours * 3600 * 1000;
+  const activeUntilMs = nextState.sitter.activeUntilMs;
+  let pausedHours = 0;
+  let decayHours = cappedHours;
+  let sitterStillActive = false;
+
+  if (activeUntilMs !== null) {
+    if (activeUntilMs >= now) {
+      pausedHours = cappedHours;
+      decayHours = 0;
+      sitterStillActive = true;
+    } else if (activeUntilMs > startMs) {
+      pausedHours = (activeUntilMs - startMs) / 3600000;
+      decayHours = Math.max(0, (now - activeUntilMs) / 3600000);
+      // Clear expired sitter timer once time has passed it
+      nextState = {
+        ...nextState,
+        sitter: { ...nextState.sitter, activeUntilMs: null },
+      };
+    } else {
+      nextState = {
+        ...nextState,
+        sitter: { ...nextState.sitter, activeUntilMs: null },
+      };
+    }
+  }
 
   let totalHungerLost = 0;
   let totalPoopSpawned = 0;
@@ -289,6 +333,7 @@ export function advanceSimulation(
   let totalEscalated = 0;
   let totalEnergyRecovered = 0;
   const hatchedPetIds: string[] = [];
+  const birthdayPets: Array<{ id: string; name: string; years: number }> = [];
 
   const updatedPets = nextState.pets.map((origPet) => {
     let pet = { ...origPet, poopPositions: [...origPet.poopPositions] };
@@ -299,6 +344,8 @@ export function advanceSimulation(
       if (pet.eggElapsedSec >= BALANCE.EGG_TOTAL_SECONDS) {
         pet.stage = 'BABY';
         pet.hatched = true;
+        pet.hatchedAtMs = now;
+        pet.ageHours = 0;
         pet.eggElapsedSec = BALANCE.EGG_TOTAL_SECONDS;
         pet.lastUpdatedAt = now;
         pet.currentWant = evaluatePetWant(pet, now);
@@ -309,14 +356,23 @@ export function advanceSimulation(
       return pet;
     }
 
-    // Age advances even when sleeping
-    pet.ageHours += cappedHours;
+    // Real-world aging (NOT capped at 24h; 1 real day = 1 game year; birthday fires at hatch time)
+    if (typeof pet.hatchedAtMs !== 'number') {
+      pet.hatchedAtMs = now - Math.max(0, pet.ageHours) * 3600000;
+    }
+    const beforeYears = Math.floor(Math.max(0, pet.ageHours) / BALANCE.HOURS_PER_YEAR);
+    const wallAgeHours = Math.max(0, (now - pet.hatchedAtMs) / 3600000);
+    pet.ageHours = Math.max(pet.ageHours, wallAgeHours);
+    const afterYears = Math.floor(Math.max(0, pet.ageHours) / BALANCE.HOURS_PER_YEAR);
+    if (afterYears > beforeYears) {
+      birthdayPets.push({ id: pet.id, name: pet.name, years: afterYears });
+    }
 
-    // Pet Sitter pauses decay while active
-    if (!sitterActive && cappedHours > 0) {
+    // Pet Sitter pauses decay only for the time it covered; apply decay to time after expiry
+    if (decayHours > 0) {
       // Simulate in 0.1h slices for accurate threshold triggering (poop -> sick, hunger < 40 -> sick)
-      const sliceSize = cappedHours > 0.25 ? 0.1 : cappedHours;
-      let remaining = cappedHours;
+      const sliceSize = decayHours > 0.25 ? 0.1 : decayHours;
+      let remaining = decayHours;
 
       while (remaining > 1e-6) {
         const dtH = Math.min(sliceSize, remaining);
@@ -429,6 +485,16 @@ export function advanceSimulation(
     }
   }
 
+  // Log birthday milestones (without revealing hidden evolution timing)
+  for (const b of birthdayPets) {
+    nextState = addJournal(nextState, {
+      timestamp: now,
+      petName: b.name,
+      category: 'evolve',
+      message: `Happy Birthday! ${b.name} turned ${b.years} year${b.years === 1 ? '' : 's'} old today!`,
+    });
+  }
+
   // Check evolution for all hatched pets
   nextState = {
     ...nextState,
@@ -453,7 +519,7 @@ export function advanceSimulation(
       ? {
           elapsedHours: rawHours,
           cappedHours,
-          sitterPaused: sitterActive,
+          sitterPaused: sitterStillActive || (pausedHours > 0 && decayHours === 0),
           hungerLost: Math.round(totalHungerLost),
           poopSpawned: totalPoopSpawned,
           becameSick: anyBecameSick,
@@ -462,7 +528,7 @@ export function advanceSimulation(
         }
       : null;
 
-  return { state: nextState, summary, hatchedPetIds };
+  return { state: nextState, summary, hatchedPetIds, birthdayPets };
 }
 
 export function syncDailyResets(state: GameState, now = Date.now()): GameState {
@@ -580,21 +646,25 @@ export function feedPet(
 export function cleanPoop(
   state: GameState,
   now = Date.now()
-): { state: GameState; ok: boolean; cleanedCount: number; firstClearBonus: boolean } {
+): { state: GameState; ok: boolean; cleanedCount: number; remainingPoop: number; firstClearBonus: boolean } {
   const pet = getActivePet(state);
-  if (pet.stage === 'EGG') return { state, ok: false, cleanedCount: 0, firstClearBonus: false };
-  if (pet.poopCount <= 0) return { state, ok: false, cleanedCount: 0, firstClearBonus: false };
+  if (pet.stage === 'EGG') return { state, ok: false, cleanedCount: 0, remainingPoop: 0, firstClearBonus: false };
+  if (pet.poopCount <= 0) return { state, ok: false, cleanedCount: 0, remainingPoop: 0, firstClearBonus: false };
 
-  const firstClearBonus = pet.totalCleans === 0;
-  const cleanedCount = pet.poopCount;
-  const fulfilledWant = pet.currentWant?.kind === 'clean';
+  const remainingPoop = Math.max(0, pet.poopCount - 1);
+  const allClean = remainingPoop === 0;
+  const firstClearBonus = allClean && pet.totalCleans === 0;
+  const cleanedCount = 1;
+  const fulfilledWant = allClean && pet.currentWant?.kind === 'clean';
+  const nextPositions =
+    pet.poopPositions.length > 0 ? pet.poopPositions.slice(0, -1) : [];
 
   let next = updatePet(state, pet.id, (p) => ({
     ...p,
-    poopCount: 0,
-    poopPositions: [],
-    oldestPoopHours: 0,
-    hygiene: clamp(p.hygiene + 35 * cleanedCount, BALANCE.FLOOR_HYGIENE, 100),
+    poopCount: remainingPoop,
+    poopPositions: nextPositions,
+    oldestPoopHours: allClean ? 0 : p.oldestPoopHours,
+    hygiene: clamp(p.hygiene + 35, BALANCE.FLOOR_HYGIENE, 100),
     happiness: clamp(
       p.happiness + (firstClearBonus ? BALANCE.FIRST_CLEAN_HAPPINESS_BONUS : 4),
       BALANCE.FLOOR_HAPPINESS,
@@ -614,10 +684,12 @@ export function cleanPoop(
     timestamp: now,
     petName: pet.name,
     category: 'care',
-    message: `Swept ${cleanedCount} mess${cleanedCount > 1 ? 'es' : ''} spotless${firstClearBonus ? ' (+10 first-clear happiness!)' : ''}.`,
+    message: allClean
+      ? `Swept the last mess spotless${firstClearBonus ? ' (+10 first-clear happiness!)' : ''}.`
+      : `Swept 1 mess (${remainingPoop} left).`,
   });
 
-  return { state: next, ok: true, cleanedCount, firstClearBonus };
+  return { state: next, ok: true, cleanedCount, remainingPoop, firstClearBonus };
 }
 
 export function giveMedicine(
@@ -633,24 +705,25 @@ export function giveMedicine(
 
   let next = updatePet(state, pet.id, (p) => ({
     ...p,
-    health: clamp(p.health + BALANCE.MEDICINE_HEALTH_RESTORE, BALANCE.FLOOR_HEALTH, 100),
+    health: cured ? 100 : clamp(p.health + BALANCE.MEDICINE_HEALTH_RESTORE, BALANCE.FLOOR_HEALTH, 100),
     energy: clamp(p.energy + BALANCE.MEDICINE_ENERGY_RESTORE, BALANCE.FLOOR_ENERGY, 100),
     sick: !cured,
     sickDosesRemaining: remaining,
     sickSinceMs: cured ? null : p.sickSinceMs,
-    lastEscalationHours: cured ? 0 : p.lastEscalationHours,
+    lastEscalationHours: 0,
+    oldestPoopHours: cured ? 0 : p.oldestPoopHours,
+    lowHungerHours: cured ? 0 : p.lowHungerHours,
     currentWant: cured && p.currentWant?.kind === 'medicine' ? null : p.currentWant,
     lastUpdatedAt: now,
   }));
 
   if (cured) {
     next = unlockAlbum(next, 'first_cure');
-    next = { ...next, coins: next.coins + 12 };
     next = addJournal(next, {
       timestamp: now,
       petName: pet.name,
       category: 'sick',
-      message: `${pet.name} recovered completely! (+25 health, +10 energy)`,
+      message: `${pet.name} recovered completely! Health restored to 100.`,
     });
   } else {
     next = addJournal(next, {
@@ -727,9 +800,19 @@ export function hirePetSitter(
     timestamp: now,
     petName: getActivePet(next).name,
     category: 'sitter',
-    message: `Pet Sitter hired for 3 hours. Stat decay is paused!`,
+    message: `Pet Sitter hired for 3 hours. All needs stay steady!`,
   });
   return { state: next, ok: true };
+}
+
+export function sendSitterHome(state: GameState): GameState {
+  return {
+    ...state,
+    sitter: {
+      ...state.sitter,
+      activeUntilMs: null,
+    },
+  };
 }
 
 export function buyShopItem(
@@ -973,24 +1056,52 @@ export function updateSettings(
   };
 }
 
-export function triggerTestSickness(state: GameState, now = Date.now()): GameState {
+export function triggerTestSickness(state: GameState, doses: 1 | 2 | 3 = 1, now = Date.now()): GameState {
   const pet = getActivePet(state);
   if (pet.stage === 'EGG') return state;
-  let next = updatePet(state, pet.id, (p) => ({
-    ...p,
-    sick: true,
-    sickDosesRemaining: Math.max(1, p.sickDosesRemaining),
-    sickSinceMs: now,
-    health: Math.min(p.health, BALANCE.SICK_INITIAL_MAX_HEALTH),
-    currentWant: evaluatePetWant({ ...p, sick: true, sickDosesRemaining: 1 }, now),
-  }));
+  const safeDoses: 1 | 2 | 3 = doses === 3 ? 3 : doses === 2 ? 2 : 1;
+  let next = updatePet(state, pet.id, (p) => {
+    const nextHealth = Math.max(BALANCE.FLOOR_HEALTH, Math.min(p.health, BALANCE.SICK_INITIAL_MAX_HEALTH));
+    const updated: PetData = {
+      ...p,
+      sick: true,
+      sickDosesRemaining: safeDoses,
+      sickSinceMs: now,
+      lastEscalationHours: 0,
+      oldestPoopHours: 0,
+      lowHungerHours: 0,
+      health: nextHealth,
+      lastUpdatedAt: now,
+    };
+    updated.currentWant = evaluatePetWant(updated, now);
+    return updated;
+  });
   next = addJournal(next, {
     timestamp: now,
     petName: pet.name,
     category: 'sick',
-    message: `${pet.name} feels under the weather (1 dose needed).`,
+    message: `${pet.name} feels under the weather (${safeDoses} dose${safeDoses === 1 ? '' : 's'} needed).`,
   });
   return next;
+}
+
+export function curePetInstantly(state: GameState, now = Date.now()): GameState {
+  const pet = getActivePet(state);
+  return updatePet(state, pet.id, (p) => {
+    const updated: PetData = {
+      ...p,
+      sick: false,
+      sickDosesRemaining: 0,
+      sickSinceMs: null,
+      lastEscalationHours: 0,
+      oldestPoopHours: 0,
+      lowHungerHours: 0,
+      health: 100,
+      lastUpdatedAt: now,
+    };
+    updated.currentWant = p.currentWant?.kind === 'medicine' ? evaluatePetWant(updated, now) : p.currentWant;
+    return updated;
+  });
 }
 
 export function triggerTestPoop(state: GameState, now = Date.now()): GameState {
@@ -1005,46 +1116,121 @@ export function triggerTestPoop(state: GameState, now = Date.now()): GameState {
   }));
 }
 
-export function practiceTrick(
-  state: GameState,
-  trickId: 'sit' | 'wave' | 'spin' | 'bow',
-  now = Date.now()
-): { state: GameState; ok: boolean; newlyLearned: boolean; coinsEarned: number; reason?: string } {
+export function clearTestPoop(state: GameState, now = Date.now()): GameState {
   const pet = getActivePet(state);
-  if (pet.stage === 'EGG') return { state, ok: false, newlyLearned: false, coinsEarned: 0, reason: 'Wait for egg to hatch!' };
-  if (pet.sick) return { state, ok: false, newlyLearned: false, coinsEarned: 0, reason: `${pet.name} needs medicine first.` };
-  if (pet.sleeping) return { state, ok: false, newlyLearned: false, coinsEarned: 0, reason: `Wake ${pet.name} up first.` };
-
-  const currentTricks = pet.learnedTricks ?? [];
-  const newlyLearned = !currentTricks.includes(trickId);
-  const coinsEarned = newlyLearned ? 15 : 5;
-  const label = trickId[0].toUpperCase() + trickId.slice(1);
-
-  let next: GameState = {
-    ...state,
-    coins: state.coins + coinsEarned,
-  };
-
-  next = updatePet(next, pet.id, (p) => ({
+  return updatePet(state, pet.id, (p) => ({
     ...p,
-    learnedTricks: newlyLearned ? [...(p.learnedTricks ?? []), trickId] : (p.learnedTricks ?? []),
-    intelligence: Math.min(100, (p.intelligence ?? 10) + (newlyLearned ? 18 : 4)),
-    happiness: clamp(p.happiness + (newlyLearned ? 10 : 5), BALANCE.FLOOR_HAPPINESS, 100),
-    energy: clamp(p.energy - 4, BALANCE.FLOOR_ENERGY, 100),
+    poopCount: 0,
+    poopPositions: [],
+    oldestPoopHours: 0,
+    currentWant: p.currentWant?.kind === 'clean' ? null : p.currentWant,
     lastUpdatedAt: now,
   }));
+}
 
-  next = bumpGoal(next, 'play_1', 1);
-  next = addJournal(next, {
-    timestamp: now,
-    petName: pet.name,
-    category: 'game',
-    message: newlyLearned
-      ? `${pet.name} mastered the "${label}" trick! (+${coinsEarned} coins)`
-      : `Practiced "${label}" (+${coinsEarned} coins).`,
+export function setActivePetStat(
+  state: GameState,
+  stat: 'hunger' | 'hygiene' | 'happiness' | 'energy' | 'health',
+  value: number,
+  now = Date.now()
+): GameState {
+  const pet = getActivePet(state);
+  const clamped = clamp(Math.round(value), 0, 100);
+  return updatePet(state, pet.id, (p) => ({
+    ...p,
+    [stat]: clamped,
+    lowHungerHours: stat === 'hunger' && clamped >= BALANCE.LOW_HUNGER_THRESHOLD ? 0 : p.lowHungerHours,
+    lastUpdatedAt: now,
+  }));
+}
+
+export function setCoins(state: GameState, amount: number): GameState {
+  return { ...state, coins: Math.max(0, Math.round(amount)) };
+}
+
+export function hatchActiveEggNow(state: GameState, now = Date.now()): GameState {
+  const pet = getActivePet(state);
+  if (pet.stage !== 'EGG') return state;
+  let next = updatePet(state, pet.id, (p) => {
+    const hatched: PetData = {
+      ...p,
+      stage: 'BABY',
+      hatched: true,
+      hatchedAtMs: now,
+      eggElapsedSec: BALANCE.EGG_TOTAL_SECONDS,
+      ageHours: 0,
+      lastUpdatedAt: now,
+    };
+    hatched.currentWant = evaluatePetWant(hatched, now);
+    return hatched;
   });
+  next = unlockAlbum(next, 'first_hatch');
+  return next;
+}
 
-  return { state: next, ok: true, newlyLearned, coinsEarned };
+export function setActivePetStage(
+  state: GameState,
+  stage: 'BABY' | 'TEEN' | 'ADULT',
+  now = Date.now()
+): GameState {
+  const pet = getActivePet(state);
+  return updatePet(state, pet.id, (p) => {
+    const ageHours =
+      stage === 'BABY'
+        ? p.ageHours >= 0 && p.ageHours < BALANCE.TEEN_AGE_HOURS
+          ? p.ageHours
+          : 0
+        : stage === 'TEEN'
+          ? p.ageHours >= BALANCE.TEEN_AGE_HOURS && p.ageHours < BALANCE.ADULT_AGE_HOURS
+            ? p.ageHours
+            : BALANCE.TEEN_AGE_HOURS
+          : Math.max(BALANCE.ADULT_AGE_HOURS, p.ageHours);
+    const updated: PetData = {
+      ...p,
+      stage,
+      hatched: true,
+      hatchedAtMs: now - ageHours * 3600000,
+      eggElapsedSec: BALANCE.EGG_TOTAL_SECONDS,
+      ageHours,
+      lastUpdatedAt: now,
+    };
+    updated.currentWant = evaluatePetWant(updated, now);
+    return updated;
+  });
+}
+
+export function resetSitterHireCount(state: GameState): GameState {
+  return {
+    ...state,
+    sitter: {
+      ...state.sitter,
+      hiresToday: 0,
+    },
+  };
+}
+
+export function fastForwardHours(state: GameState, hours: number, now = Date.now()): GameState {
+  const shiftMs = hours * 3600 * 1000;
+  const shiftedSitterUntil =
+    state.sitter.activeUntilMs !== null ? state.sitter.activeUntilMs - shiftMs : null;
+  const shiftedState: GameState = {
+    ...state,
+    sitter: {
+      ...state.sitter,
+      activeUntilMs: shiftedSitterUntil,
+    },
+    pets: state.pets.map((p) =>
+      p.hatched && p.stage !== 'EGG'
+        ? {
+            ...p,
+            hatchedAtMs:
+              (typeof p.hatchedAtMs === 'number' ? p.hatchedAtMs : now - Math.max(0, p.ageHours) * 3600000) -
+              shiftMs,
+          }
+        : p
+    ),
+  };
+  return advanceSimulation(shiftedState, hours * 3600, now, false).state;
 }
 
 export function rewardMusicMoment(state: GameState, now = Date.now()): GameState {

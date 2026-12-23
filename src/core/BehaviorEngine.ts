@@ -22,9 +22,9 @@ export function computeMoodTier(pet: PetData): MoodTier {
   return 'NEUTRAL';
 }
 
-const MIN_X = 0.16;
-const MAX_X = 0.84;
-const WALK_SPEED_PER_SEC = 0.16; // Normalized viewport widths per second
+const MIN_X = 0.09;
+const MAX_X = 0.91;
+const WALK_SPEED_PER_SEC = 0.115; // Normalized world widths per second (~83px/s in 720px world)
 
 /**
  * Decoupled pet animation & behavioral state machine.
@@ -147,8 +147,8 @@ export class BehaviorEngine {
     let isMoving = false;
     if (this.state === 'WALK' && !pet.sick && !pet.sleeping && pet.hunger >= BALANCE.LOW_HUNGER_THRESHOLD && pet.stage !== 'EGG') {
       if (this.targetX === null) {
-        // Choose a new horizontal destination away from current position
-        const distance = 0.18 + Math.random() * 0.28;
+        // Choose a new horizontal destination across the wide scrollable room
+        const distance = 0.14 + Math.random() * 0.28;
         let candidate = this.x + (Math.random() < 0.5 ? -1 : 1) * distance;
         if (candidate < MIN_X) candidate = Math.min(MAX_X, this.x + distance);
         if (candidate > MAX_X) candidate = Math.max(MIN_X, this.x - distance);

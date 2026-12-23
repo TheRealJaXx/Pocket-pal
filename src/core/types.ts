@@ -153,9 +153,10 @@ export interface PetData extends PetStats {
   stage: EvolutionStage;
   createdAt: number;
   lastUpdatedAt: number;
-  ageHours: number;          // Active age after hatching
+  ageHours: number;          // Active real-world hours after hatching (24h = 1 game year)
   eggElapsedSec: number;     // 0..15s (10s wait + 5s crack/hatch)
   hatched: boolean;
+  hatchedAtMs?: number | null; // Wall-clock timestamp of hatch (birthday occurs each day at this time)
 
   sick: boolean;
   sickDosesRemaining: number; // 0..3
@@ -279,6 +280,7 @@ export interface SpeciesDef {
 export interface ActiveOverlayEffect {
   id: string;
   type: 'mop' | 'syringe' | 'food' | 'heart' | 'hatch_burst' | 'level_up';
+  subtype?: 'eat' | 'drink';
   startedAt: number;
   durationMs: number;
   label?: string;

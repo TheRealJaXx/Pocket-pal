@@ -5,7 +5,7 @@ import {
   getEffectiveFoodRestore,
 } from '../core/BalanceConfig';
 import { computeMoodTier } from '../core/BehaviorEngine';
-import { getHygieneCap } from '../core/PetSimulation';
+import { formatPetAgeYears, getHygieneCap } from '../core/PetSimulation';
 import { SpeciesRegistry } from '../core/SpeciesRegistry';
 import type { BehaviorSnapshot, GameState, PetData, SpeciesId } from '../core/types';
 import { Check, Pencil, Plus, X } from 'lucide-react';
@@ -112,7 +112,7 @@ export const StatsView: React.FC<{
             </div>
           )}
           <p className="text-xs text-[#6c6157] mt-0.5">
-            {species.stageNames[pet.stage]} · {pet.ageHours.toFixed(1)}h old · Mood: {mood.replace('_', ' ')}
+            {species.stageNames[pet.stage]} · {formatPetAgeYears(pet)} old · Mood: {mood.replace('_', ' ')}
           </p>
         </div>
 
@@ -147,25 +147,13 @@ export const StatsView: React.FC<{
         ))}
       </div>
 
-      <div className="pt-2 border-t border-[#e4dac7] grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-        <div>
-          <p className="text-[#85796c]">Next evolution</p>
-          <p className="font-semibold text-[#2c2520] tabular-nums">
-            {pet.stage === 'EGG'
-              ? `${Math.max(0, Math.ceil(BALANCE.EGG_TOTAL_SECONDS - pet.eggElapsedSec))}s hatch`
-              : pet.stage === 'BABY'
-                ? `${Math.max(0, BALANCE.TEEN_AGE_HOURS - pet.ageHours).toFixed(1)}h to Teen`
-                : pet.stage === 'TEEN'
-                  ? `${Math.max(0, BALANCE.ADULT_AGE_HOURS - pet.ageHours).toFixed(1)}h to Adult`
-                  : 'Adult (Max)'}
-          </p>
-        </div>
+      <div className="pt-2 border-t border-[#e4dac7] grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
         <div>
           <p className="text-[#85796c]">State machine</p>
           <p className="font-semibold text-[#2c2520]">{snapshot?.state.replace('_', ' ') ?? 'IDLE'}</p>
         </div>
         <div>
-          <p className="text-[#85796c]">Hunger decay</p>
+          <p className="text-[#85796c]">Hunger pace</p>
           <p className="font-semibold text-[#2c2520] tabular-nums">
             -{(BALANCE.HUNGER_DECAY_PER_HOUR[pet.stage] * (pet.sleeping ? BALANCE.SLEEP_HUNGER_MULTIPLIER : 1)).toFixed(1)}/hr
           </p>
